@@ -20,6 +20,8 @@ const (
 	kindStep    = "step"
 	kindDone    = "done"
 	kindFailed  = "failed"
+	kindUndoing = "undoing" // the workflow failed and its steps are being undone
+	kindUndone  = "undone"  // one step was undone
 )
 
 // record is one line of the journal.

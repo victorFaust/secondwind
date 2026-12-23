@@ -55,12 +55,32 @@ each time, up to one minute. For an error that trying again cannot fix, return
 
 The attempt count is kept in memory, so a crash in the middle starts it again from one.
 
+## Undo
+
+If the courier cannot be booked, the customer should not stay charged. Give a step an
+undo, and it runs when a later step fails the workflow:
+
+```go
+payment, err := secondwind.Step(c, "charge", charge,
+    secondwind.Undo(func(payment string) error { return payments.Refund(payment) }))
+```
+
+Undos run newest first, and each one gets the result its step returned. The step that
+failed is not undone. The decision to undo and every finished undo are saved, so a
+crash in the middle carries on with the undos that are left, and a workflow that has
+started undoing never goes forward again.
+
+An undo that returns an error leaves the workflow unfinished, and the next `Recover`
+tries it again.
+
 ## What it guarantees
 
 - **A finished step never runs again.** Its result is on disk before the workflow moves on.
 - **The step that was running during the crash runs again.** Nothing can tell whether it
   took effect, so steps must be safe to repeat. `c.Key("charge")` is the same on every
   run, so pass it to the other system as an idempotency key.
+- **A finished undo never runs again.** The undo that was running during a crash does,
+  so undos must be safe to repeat too.
 - **A half-written journal line is dropped.** Each line carries a checksum. Damage
   anywhere other than the last line is reported as an error and nothing is thrown away.
 
@@ -77,6 +97,10 @@ disk. That is 15 crashes. After each one it restarts the process and checks that
 - the journal has no duplicate records;
 - the only step that ran twice is the one in flight, and only when the crash came
   before its result was saved.
+
+`undo_crash_test.go` does the same for an order whose last step fails: 21 crashes,
+including ones in the middle of the undos. Each time, both earlier steps must end up
+undone, in the right order, with at most the one in-flight call repeated.
 
 This simulates the process dying. It does not simulate power loss, where the operating
 system can lose data it had not yet flushed.
@@ -130,6 +154,7 @@ Requires Go 1.24 or later.
 - [x] Steps that are skipped on replay
 - [x] Crash test at every journal write
 - [x] Retries with increasing waits for failing steps
+- [x] Undo steps when a later step fails
 - [ ] Attempt counts that survive a crash
 - [ ] Timers and waiting for outside events
 - [ ] Several workers sharing one store
