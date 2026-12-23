@@ -9,7 +9,7 @@ program dies after the charge, running the whole thing again charges the custome
 twice. secondwind saves each finished step to a file, so a restart skips what is done
 and carries on with the rest.
 
-**Status: early.** One process, one journal file, no retries yet. The API may change.
+**Status: early.** One process and one journal file. The API may change.
 
 ## Use it
 
@@ -38,6 +38,20 @@ engine.Recover()                         // runs everything unfinished
 
 Call `Recover` when your program starts. Workflows that were cut short run again from
 the top, and every step that already finished returns its saved result without running.
+
+## Retries
+
+A step fails the workflow as soon as it returns an error, unless you let it try again:
+
+```go
+secondwind.Step(c, "charge", charge, secondwind.Retry(5, time.Second))
+```
+
+That allows 5 attempts in total, waiting 1s, 2s, 4s and 8s between them. Waits double
+each time, up to one minute. For an error that trying again cannot fix, return
+`secondwind.Permanent(err)` and the step stops at once.
+
+The attempt count is kept in memory, so a crash in the middle starts it again from one.
 
 ## What it guarantees
 
@@ -93,7 +107,8 @@ Requires Go 1.24 or later.
 - [x] Journal file with checksums and torn-write recovery
 - [x] Steps that are skipped on replay
 - [x] Crash test at every journal write
-- [ ] Retries with backoff for failing steps
+- [x] Retries with increasing waits for failing steps
+- [ ] Attempt counts that survive a crash
 - [ ] Timers and waiting for outside events
 - [ ] Several workers sharing one store
 - [ ] Web page showing each workflow's steps live
