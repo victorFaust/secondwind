@@ -1,0 +1,5 @@
+*.journal
+*.log
+*.exe
+*.test
+/bin/
