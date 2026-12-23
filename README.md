@@ -9,6 +9,8 @@ program dies after the charge, running the whole thing again charges the custome
 twice. secondwind saves each finished step to a file, so a restart skips what is done
 and carries on with the rest.
 
+![The demo page after the worker was killed part-way through an order](docs/demo.png)
+
 **Status: early.** One process and one journal file. The API may change.
 
 ## Use it
@@ -81,6 +83,20 @@ system can lose data it had not yet flushed.
 
 ## Try it
 
+### In a browser
+
+    go run ./examples/demo
+
+Open http://127.0.0.1:8080, place an order, and press **Kill the worker** while it
+runs. The page is served by one process and the orders run in another. The button
+stops that second process dead, the way a crash would. A new one starts two seconds
+later and carries on from the journal.
+
+Each step shows how many times it really ran, so you can see that saved steps are
+skipped and only the interrupted step runs twice.
+
+### In a terminal
+
     go run ./examples/order
 
 Stop it with Ctrl+C part-way and run it again. It carries on from the step it was on:
@@ -95,6 +111,12 @@ Stop it with Ctrl+C part-way and run it again. It carries on from the step it wa
     Booking the courier...
       done
     Order finished: {Payment:paid for book Reservation:1 book reserved Tracking:TRACK-1}
+
+## See progress from outside
+
+`secondwind.Inspect(path)` reads a journal without changing it and lists each
+workflow with its finished steps. It is safe to call while another process is running
+the workflows. The demo page uses it.
 
 ## Run the tests
 
@@ -111,7 +133,7 @@ Requires Go 1.24 or later.
 - [ ] Attempt counts that survive a crash
 - [ ] Timers and waiting for outside events
 - [ ] Several workers sharing one store
-- [ ] Web page showing each workflow's steps live
+- [x] Web page showing each workflow's steps live, with a kill button
 
 ## License
 
