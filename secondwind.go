@@ -45,6 +45,9 @@ type run struct {
 	result json.RawMessage
 	done   bool
 	failed string
+
+	undoing string          // why the workflow failed, once its undos have begun
+	undone  map[string]bool // steps whose undo has finished
 }
 
 // Open loads the journal at path, creating it if needed.
@@ -106,11 +109,11 @@ func (e *Engine) Start(id, name string, input any) error {
 func (e *Engine) Run(id string) error {
 	e.mu.Lock()
 	r := e.runs[id]
-	var name, failed string
+	var name, failed, undoing string
 	var input json.RawMessage
 	var done bool
 	if r != nil {
-		name, input, done, failed = r.name, r.input, r.done, r.failed
+		name, input, done, failed, undoing = r.name, r.input, r.done, r.failed, r.undoing
 	}
 	e.mu.Unlock()
 
@@ -127,12 +130,20 @@ func (e *Engine) Run(id string) error {
 		return fmt.Errorf("secondwind: workflow %q is not registered", name)
 	}
 
-	out, err := fn(&Context{engine: e, id: id, used: map[string]bool{}}, input)
+	c := &Context{engine: e, id: id, used: map[string]bool{}}
+	out, err := fn(c, input)
 	if err != nil {
-		if recErr := e.record(record{Workflow: id, Kind: kindFailed, Error: err.Error()}); recErr != nil {
+		cause := err.Error()
+		if undoing != "" {
+			cause = undoing // an earlier run already failed; keep its reason
+		}
+		if err := e.undo(c, cause, undoing != ""); err != nil {
+			return err
+		}
+		if recErr := e.record(record{Workflow: id, Kind: kindFailed, Error: cause}); recErr != nil {
 			return recErr
 		}
-		return fmt.Errorf("%w: %s", ErrFailed, err)
+		return fmt.Errorf("%w: %s", ErrFailed, cause)
 	}
 	data, err := json.Marshal(out)
 	if err != nil {
@@ -141,8 +152,40 @@ func (e *Engine) Run(id string) error {
 	return e.record(record{Workflow: id, Kind: kindDone, Data: data})
 }
 
+// undo runs the undo of every finished step, newest first. The decision to undo is
+// saved before the first one runs, and each finished undo is saved, so a crash in
+// the middle resumes with the undos that are left.
+func (e *Engine) undo(c *Context, cause string, begun bool) error {
+	if len(c.undos) == 0 {
+		return nil
+	}
+	if !begun {
+		if err := e.record(record{Workflow: c.id, Kind: kindUndoing, Error: cause}); err != nil {
+			return err
+		}
+	}
+	for i := len(c.undos) - 1; i >= 0; i-- {
+		u := c.undos[i]
+		e.mu.Lock()
+		finished := e.runs[c.id].undone[u.step]
+		e.mu.Unlock()
+		if finished {
+			continue
+		}
+		if err := u.fn(u.result); err != nil {
+			return fmt.Errorf("secondwind: undo step %q of workflow %s: %w", u.step, c.id, err)
+		}
+		if err := e.record(record{Workflow: c.id, Kind: kindUndone, Name: u.step}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Recover runs every workflow that was started but has not finished, oldest first,
-// and returns their IDs. Call it once when the program starts.
+// and returns the IDs of those that reached an end. Call it once when the program
+// starts. A workflow whose undo failed is left unfinished for the next call, and its
+// error is returned after the others have run.
 func (e *Engine) Recover() ([]string, error) {
 	e.mu.Lock()
 	var pending []string
@@ -154,13 +197,15 @@ func (e *Engine) Recover() ([]string, error) {
 	e.mu.Unlock()
 
 	var resumed []string
+	var stuck []error
 	for _, id := range pending {
 		if err := e.Run(id); err != nil && !errors.Is(err, ErrFailed) {
-			return resumed, err
+			stuck = append(stuck, err)
+			continue
 		}
 		resumed = append(resumed, id)
 	}
-	return resumed, nil
+	return resumed, errors.Join(stuck...)
 }
 
 // Result returns what a workflow returned. done is false while it is unfinished.
@@ -190,6 +235,13 @@ type Context struct {
 	engine *Engine
 	id     string
 	used   map[string]bool
+	undos  []undoStep // for the steps finished so far, oldest first
+}
+
+type undoStep struct {
+	step   string
+	result json.RawMessage
+	fn     func(result json.RawMessage) error
 }
 
 // ID returns the workflow's ID.
@@ -208,6 +260,26 @@ type StepOption func(*stepConfig)
 type stepConfig struct {
 	attempts int
 	wait     time.Duration
+	undo     func(result json.RawMessage) error
+}
+
+// Undo names how to reverse a step, such as refunding a charge. If the workflow
+// later fails, the undos of its finished steps run newest first, each with the
+// result its step returned. The step that failed is not undone.
+//
+// An undo that was running during a crash runs again, so it must be safe to repeat.
+// If an undo returns an error, the workflow stays unfinished and the next Run or
+// Recover tries that undo again.
+func Undo[T any](fn func(result T) error) StepOption {
+	return func(c *stepConfig) {
+		c.undo = func(saved json.RawMessage) error {
+			var result T
+			if err := json.Unmarshal(saved, &result); err != nil {
+				return err
+			}
+			return fn(result)
+		}
+	}
 }
 
 // Retry lets a step that returns an error try again, up to attempts times in total.
@@ -249,9 +321,14 @@ func Step[T any](c *Context, name string, fn func() (T, error), options ...StepO
 
 	c.engine.mu.Lock()
 	saved, ok := c.engine.runs[c.id].steps[name]
+	undoing := c.engine.runs[c.id].undoing
 	c.engine.mu.Unlock()
 
 	if !ok {
+		if undoing != "" {
+			// The workflow already failed and is being undone. Do no new work.
+			return out, errors.New(undoing)
+		}
 		fresh, err := fn()
 		for attempt, wait := 1, config.wait; err != nil; attempt++ {
 			var permanent *permanentError
@@ -276,6 +353,9 @@ func Step[T any](c *Context, name string, fn func() (T, error), options ...StepO
 	if err := json.Unmarshal(saved, &out); err != nil {
 		return out, fmt.Errorf("secondwind: decode step %q: %w", name, err)
 	}
+	if config.undo != nil {
+		c.undos = append(c.undos, undoStep{step: name, result: saved, fn: config.undo})
+	}
 	return out, nil
 }
 
@@ -293,7 +373,7 @@ func (e *Engine) apply(rec record) {
 	r := e.runs[rec.Workflow]
 	switch {
 	case rec.Kind == kindStarted:
-		e.runs[rec.Workflow] = &run{name: rec.Name, input: rec.Data, steps: map[string]json.RawMessage{}}
+		e.runs[rec.Workflow] = &run{name: rec.Name, input: rec.Data, steps: map[string]json.RawMessage{}, undone: map[string]bool{}}
 		e.order = append(e.order, rec.Workflow)
 	case r == nil:
 	case rec.Kind == kindStep:
@@ -302,5 +382,9 @@ func (e *Engine) apply(rec record) {
 		r.done, r.result = true, rec.Data
 	case rec.Kind == kindFailed:
 		r.failed = rec.Error
+	case rec.Kind == kindUndoing:
+		r.undoing = rec.Error
+	case rec.Kind == kindUndone:
+		r.undone[rec.Name] = true
 	}
 }

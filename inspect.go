@@ -10,6 +10,7 @@ type Status struct {
 	ID     string
 	Name   string
 	Steps  []string // finished steps, in the order they finished
+	Undone []string // steps that were undone, in the order they were undone
 	Done   bool
 	Failed string // the error, if the workflow failed
 }
@@ -41,6 +42,8 @@ func Inspect(path string) ([]Status, error) {
 		case !known:
 		case rec.Kind == kindStep:
 			statuses[i].Steps = append(statuses[i].Steps, rec.Name)
+		case rec.Kind == kindUndone:
+			statuses[i].Undone = append(statuses[i].Undone, rec.Name)
 		case rec.Kind == kindDone:
 			statuses[i].Done = true
 		case rec.Kind == kindFailed:
