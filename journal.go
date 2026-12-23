@@ -56,24 +56,12 @@ func openJournal(path string) (*journal, error) {
 		return nil, err
 	}
 
-	j := &journal{file: file}
-	good := 0
-	for good < len(data) {
-		end := bytes.IndexByte(data[good:], '\n')
-		rec, ok := record{}, false
-		if end >= 0 {
-			rec, ok = decodeLine(data[good : good+end])
-		}
-		if !ok {
-			if end >= 0 && good+end+1 < len(data) {
-				file.Close()
-				return nil, fmt.Errorf("%w: record %d", ErrCorrupt, len(j.records)+1)
-			}
-			break
-		}
-		j.records = append(j.records, rec)
-		good += end + 1
+	records, good, err := parseRecords(data)
+	if err != nil {
+		file.Close()
+		return nil, err
 	}
+	j := &journal{file: file, records: records}
 
 	if good < len(data) {
 		if err := file.Truncate(int64(good)); err != nil {
@@ -86,6 +74,27 @@ func openJournal(path string) (*journal, error) {
 		return nil, err
 	}
 	return j, nil
+}
+
+// parseRecords returns the records in data and how many bytes they take up. A
+// damaged last line is left out. Damage anywhere else is an error.
+func parseRecords(data []byte) (records []record, good int, err error) {
+	for good < len(data) {
+		end := bytes.IndexByte(data[good:], '\n')
+		rec, ok := record{}, false
+		if end >= 0 {
+			rec, ok = decodeLine(data[good : good+end])
+		}
+		if !ok {
+			if end >= 0 && good+end+1 < len(data) {
+				return nil, 0, fmt.Errorf("%w: record %d", ErrCorrupt, len(records)+1)
+			}
+			break
+		}
+		records = append(records, rec)
+		good += end + 1
+	}
+	return records, good, nil
 }
 
 // append returns only after the record is on disk.
