@@ -139,6 +139,7 @@ type server struct {
 
 	mu      sync.Mutex
 	worker  *exec.Cmd
+	exited  chan struct{} // closed once the current worker's process has ended
 	input   interface{ Write([]byte) (int, error) }
 	orders  []string // every order asked for, oldest first
 	kills   int
@@ -209,10 +210,13 @@ func (s *server) startWorker() error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	s.worker, s.input = cmd, input
+	exited := make(chan struct{})
+	s.worker, s.input, s.exited = cmd, input, exited
 
+	// Only this goroutine waits for the process. Everything else waits for exited.
 	go func() {
 		cmd.Wait()
+		close(exited)
 		s.mu.Lock()
 		if s.worker == cmd {
 			s.worker, s.input = nil, nil
@@ -254,11 +258,11 @@ func (s *server) killWorker() {
 func (s *server) stop() {
 	s.mu.Lock()
 	s.stopped = true
-	worker := s.worker
+	worker, exited := s.worker, s.exited
 	s.mu.Unlock()
 	if worker != nil {
 		worker.Process.Kill()
-		worker.Wait()
+		<-exited
 	}
 }
 
