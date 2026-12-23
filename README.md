@@ -1,6 +1,7 @@
 # secondwind
 
 [![Tests](https://github.com/victorFaust/secondwind/actions/workflows/tests.yml/badge.svg)](https://github.com/victorFaust/secondwind/actions/workflows/tests.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/victorFaust/secondwind.svg)](https://pkg.go.dev/github.com/victorFaust/secondwind)
 
 Multi-step jobs that pick up where they stopped after a crash.
 
@@ -12,6 +13,14 @@ and carries on with the rest.
 ![The demo page after the worker was killed part-way through an order](docs/demo.png)
 
 **Status: early.** One process and one journal file. The API may change.
+
+## Install
+
+```shell
+go get github.com/victorFaust/secondwind@latest
+```
+
+Requires Go 1.24 or later. It has no dependencies outside the standard library.
 
 ## Use it
 
