@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>secondwind demo</title>
+<style>
+  :root {
+    --bg: #f6f5f1; --card: #ffffff; --ink: #1c1b19; --muted: #6b6860; --line: #e2dfd6;
+    --done: #1f7a4d; --done-bg: #e4f3ea; --run: #1d5fbf; --run-bg: #e3edfb;
+    --stop: #b3261e; --stop-bg: #fbe9e7; --wait-bg: #f0eee8;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161614; --card: #201f1d; --ink: #ecebe6; --muted: #a09d94; --line: #34322e;
+      --done: #6fd09c; --done-bg: #183426; --run: #8db8ff; --run-bg: #1a2c47;
+      --stop: #ff8a80; --stop-bg: #44201d; --wait-bg: #2a2926;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 40px 20px 80px; }
+  h1 { font-size: 28px; margin: 0 0 6px; letter-spacing: -0.01em; }
+  p.lead { margin: 0 0 28px; color: var(--muted); max-width: 60ch; }
+  .bar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 24px; }
+  button { font: inherit; font-weight: 600; padding: 10px 16px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--card); color: var(--ink); cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--muted); }
+  button:focus-visible { outline: 2px solid var(--run); outline-offset: 2px; }
+  button.kill { background: var(--stop); border-color: var(--stop); color: var(--card); }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  .status { margin-left: auto; display: flex; align-items: center; gap: 8px; font-weight: 600; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--done); }
+  .down .dot { background: var(--stop); }
+  .down { color: var(--stop); }
+  .kills { color: var(--muted); font-weight: 400; }
+  .order { background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    padding: 16px 18px; margin-bottom: 12px; }
+  .order h2 { font-size: 16px; margin: 0 0 12px; display: flex; gap: 10px; align-items: baseline; }
+  .order h2 span { font-weight: 400; font-size: 14px; color: var(--muted); }
+  ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px;
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+  li { border-radius: 8px; padding: 10px 12px; background: var(--wait-bg); color: var(--muted);
+    font-size: 14px; min-height: 64px; }
+  li b { display: block; font-weight: 600; color: inherit; }
+  li small { font-size: 12px; }
+  li.done { background: var(--done-bg); color: var(--done); }
+  li.running { background: var(--run-bg); color: var(--run); animation: pulse 1s ease-in-out infinite; }
+  li.interrupted { background: var(--stop-bg); color: var(--stop); }
+  @keyframes pulse { 50% { opacity: 0.6; } }
+  @media (prefers-reduced-motion: reduce) { li.running { animation: none; } }
+  .empty { color: var(--muted); border: 1px dashed var(--line); border-radius: 12px;
+    padding: 28px; text-align: center; }
+  footer { margin-top: 28px; color: var(--muted); font-size: 14px; max-width: 64ch; }
+</style>
+</head>
+<body>
+<main>
+  <h1>secondwind</h1>
+  <p class="lead">Each order runs five steps in a separate program. Kill that program
+  part-way through an order, and watch the next one carry on from the saved steps.</p>
+
+  <div class="bar">
+    <button id="add">Place an order</button>
+    <button id="kill" class="kill">Kill the worker</button>
+    <div id="status" class="status" role="status"><span class="dot"></span><span id="status-text">Starting</span>
+      <span id="kills" class="kills"></span></div>
+  </div>
+
+  <div id="orders"><div class="empty">No orders yet. Place one, then kill the worker while it runs.</div></div>
+
+  <footer>A finished step is never run again. The step that was running when the
+  worker died runs again, which is why steps must be safe to repeat. The count under
+  each step shows how many times it really ran.</footer>
+</main>
+<script>
+  const labels = { waiting: "Waiting", running: "Running", interrupted: "Interrupted", done: "Done" };
+  const el = (tag, cls, text) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+
+  function render(state) {
+    const status = document.getElementById("status");
+    status.classList.toggle("down", !state.workerUp);
+    document.getElementById("status-text").textContent =
+      state.workerUp ? "Worker is running" : "Worker is dead, restarting";
+    document.getElementById("kills").textContent =
+      state.kills ? "· killed " + state.kills + (state.kills === 1 ? " time" : " times") : "";
+    document.getElementById("kill").disabled = !state.workerUp;
+
+    const list = document.getElementById("orders");
+    if (!state.orders.length) return;
+    const fresh = document.createDocumentFragment();
+    for (const order of state.orders.slice().reverse()) {
+      const card = el("section", "order");
+      const title = el("h2", "", order.id);
+      const done = order.steps.filter(s => s.state === "done").length;
+      title.append(el("span", "", order.done ? "Finished" : done + " of " + order.steps.length + " steps saved"));
+      const steps = el("ol");
+      for (const step of order.steps) {
+        const item = el("li", step.state);
+        item.append(el("b", "", step.title));
+        let note = labels[step.state];
+        if (step.runs > 1) note += " · ran " + step.runs + " times";
+        item.append(el("small", "", note));
+        steps.append(item);
+      }
+      card.append(title, steps);
+      fresh.append(card);
+    }
+    list.replaceChildren(fresh);
+  }
+
+  async function refresh() {
+    try {
+      const response = await fetch("/state");
+      if (response.ok) render(await response.json());
+    } catch (error) {
+      document.getElementById("status-text").textContent = "The demo server has stopped";
+      document.getElementById("status").classList.add("down");
+    }
+  }
+  const post = path => fetch(path, { method: "POST" }).then(refresh);
+  document.getElementById("add").addEventListener("click", () => post("/orders"));
+  document.getElementById("kill").addEventListener("click", () => post("/kill"));
+  refresh();
+  setInterval(refresh, 300);
+</script>
+</body>
+</html>
