@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 )
 
 var (
@@ -30,6 +31,7 @@ var (
 type Engine struct {
 	journal   *journal
 	workflows map[string]func(*Context, json.RawMessage) (any, error)
+	sleep     func(time.Duration) // replaced in tests
 
 	mu    sync.Mutex
 	runs  map[string]*run
@@ -55,6 +57,7 @@ func Open(path string) (*Engine, error) {
 		journal:   j,
 		workflows: map[string]func(*Context, json.RawMessage) (any, error){},
 		runs:      map[string]*run{},
+		sleep:     time.Sleep,
 	}
 	for _, rec := range j.records {
 		e.apply(rec)
@@ -196,11 +199,49 @@ func (c *Context) ID() string { return c.id }
 // Pass it to other systems so that a repeated step is not applied twice.
 func (c *Context) Key(step string) string { return c.id + "/" + step }
 
-// Step runs fn once and saves its result. If the result was saved in an earlier run,
-// fn is not called and the saved result is returned. Step names must be unique
-// within a workflow.
-func Step[T any](c *Context, name string, fn func() (T, error)) (T, error) {
+// maxRetryWait caps how long Retry waits between two attempts.
+const maxRetryWait = time.Minute
+
+// StepOption changes how one step runs.
+type StepOption func(*stepConfig)
+
+type stepConfig struct {
+	attempts int
+	wait     time.Duration
+}
+
+// Retry lets a step that returns an error try again, up to attempts times in total.
+// It waits before the second attempt and doubles the wait each time after that, up
+// to one minute. An error wrapped with Permanent is not retried.
+//
+// The count is kept in memory: a crash in the middle starts it again from one.
+func Retry(attempts int, wait time.Duration) StepOption {
+	return func(c *stepConfig) { c.attempts, c.wait = attempts, wait }
+}
+
+// Permanent marks an error that trying again cannot fix, such as a declined card.
+// Retry stops at once when a step returns it.
+func Permanent(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &permanentError{err}
+}
+
+type permanentError struct{ err error }
+
+func (p *permanentError) Error() string { return p.err.Error() }
+func (p *permanentError) Unwrap() error { return p.err }
+
+// Step runs fn and saves its result. If the result was saved in an earlier run, fn
+// is not called and the saved result is returned. Step names must be unique within
+// a workflow. Without Retry, an error from fn fails the workflow at once.
+func Step[T any](c *Context, name string, fn func() (T, error), options ...StepOption) (T, error) {
 	var out T
+	config := stepConfig{attempts: 1}
+	for _, option := range options {
+		option(&config)
+	}
 	if c.used[name] {
 		return out, fmt.Errorf("secondwind: step %q is used twice in workflow %s", name, c.id)
 	}
@@ -212,8 +253,17 @@ func Step[T any](c *Context, name string, fn func() (T, error)) (T, error) {
 
 	if !ok {
 		fresh, err := fn()
-		if err != nil {
-			return out, err
+		for attempt, wait := 1, config.wait; err != nil; attempt++ {
+			var permanent *permanentError
+			if errors.As(err, &permanent) || attempt >= config.attempts {
+				if attempt > 1 {
+					err = fmt.Errorf("step %q failed after %d attempts: %w", name, attempt, err)
+				}
+				return out, err
+			}
+			c.engine.sleep(wait)
+			wait = min(wait*2, maxRetryWait)
+			fresh, err = fn()
 		}
 		if saved, err = json.Marshal(fresh); err != nil {
 			return out, err
