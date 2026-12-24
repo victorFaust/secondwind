@@ -82,6 +82,24 @@ started undoing never goes forward again.
 An undo that returns an error leaves the workflow unfinished, and the next `Recover`
 tries it again.
 
+## Timers
+
+A workflow can wait, for a minute or for a month:
+
+```go
+secondwind.Step(c, "welcome", sendWelcome)
+secondwind.Sleep(c, "trial-period", 14*24*time.Hour)
+secondwind.Step(c, "invoice", sendInvoice)
+```
+
+The time the wait ends is saved before the wait begins. If the program dies on day 3
+and comes back on day 5, the workflow waits the 9 days that are left. If it comes back
+after day 14, it carries on at once.
+
+`Run` does not return while its workflow sleeps, and `Recover` runs workflows one
+after another. To let long waits overlap, call `Run` for each workflow in its own
+goroutine. `Inspect` reports when a sleeping workflow will wake, as `WakeAt`.
+
 ## What it guarantees
 
 - **A finished step never runs again.** Its result is on disk before the workflow moves on.
@@ -90,6 +108,7 @@ tries it again.
   run, so pass it to the other system as an idempotency key.
 - **A finished undo never runs again.** The undo that was running during a crash does,
   so undos must be safe to repeat too.
+- **A wait is never started again.** Its end time is on disk before it begins.
 - **A half-written journal line is dropped.** Each line carries a checksum. Damage
   anywhere other than the last line is reported as an error and nothing is thrown away.
 
@@ -110,6 +129,10 @@ disk. That is 15 crashes. After each one it restarts the process and checks that
 `undo_crash_test.go` does the same for an order whose last step fails: 21 crashes,
 including ones in the middle of the undos. Each time, both earlier steps must end up
 undone, in the right order, with at most the one in-flight call repeated.
+
+`sleep_crash_test.go` does it for an order that waits between two steps: 15 crashes.
+The wait must keep the end time it had before the crash, and the step after it must
+not run early.
 
 This simulates the process dying. It does not simulate power loss, where the operating
 system can lose data it had not yet flushed.
@@ -165,7 +188,8 @@ Requires Go 1.24 or later.
 - [x] Retries with increasing waits for failing steps
 - [x] Undo steps when a later step fails
 - [ ] Attempt counts that survive a crash
-- [ ] Timers and waiting for outside events
+- [x] Timers that survive a crash
+- [ ] Waiting for outside events
 - [ ] Several workers sharing one store
 - [x] Web page showing each workflow's steps live, with a kill button
 
