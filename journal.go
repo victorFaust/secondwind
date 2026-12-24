@@ -22,6 +22,7 @@ const (
 	kindFailed  = "failed"
 	kindUndoing = "undoing" // the workflow failed and its steps are being undone
 	kindUndone  = "undone"  // one step was undone
+	kindTimer   = "timer"   // a Sleep began; the data is the time it ends
 )
 
 // record is one line of the journal.

@@ -28,8 +28,11 @@ type receipt struct {
 
 func TestMain(m *testing.M) {
 	if dir := os.Getenv("SECONDWIND_CHILD_DIR"); dir != "" {
-		if os.Getenv("SECONDWIND_SCENARIO") == "undo" {
+		switch os.Getenv("SECONDWIND_SCENARIO") {
+		case "undo":
 			os.Exit(runFailingOrderProcess(dir, os.Getenv("SECONDWIND_CRASH")))
+		case "sleep":
+			os.Exit(runSleepingOrderProcess(dir, os.Getenv("SECONDWIND_CRASH")))
 		}
 		os.Exit(runOrderProcess(dir, os.Getenv("SECONDWIND_CRASH")))
 	}

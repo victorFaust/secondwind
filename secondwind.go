@@ -10,6 +10,9 @@
 //
 // The code between steps must do the same thing on every run: anything that can
 // change, such as the time, a random number or a network call, belongs in a step.
+//
+// Sleep pauses a workflow until a saved time, so a wait is not started again
+// after a crash.
 package secondwind
 
 import (
@@ -32,6 +35,7 @@ type Engine struct {
 	journal   *journal
 	workflows map[string]func(*Context, json.RawMessage) (any, error)
 	sleep     func(time.Duration) // replaced in tests
+	now       func() time.Time    // replaced in tests
 
 	mu    sync.Mutex
 	runs  map[string]*run
@@ -42,6 +46,7 @@ type run struct {
 	name   string
 	input  json.RawMessage
 	steps  map[string]json.RawMessage
+	timers map[string]time.Time // when each Sleep that has begun ends
 	result json.RawMessage
 	done   bool
 	failed string
@@ -61,6 +66,7 @@ func Open(path string) (*Engine, error) {
 		workflows: map[string]func(*Context, json.RawMessage) (any, error){},
 		runs:      map[string]*run{},
 		sleep:     time.Sleep,
+		now:       time.Now,
 	}
 	for _, rec := range j.records {
 		e.apply(rec)
@@ -106,6 +112,9 @@ func (e *Engine) Start(id, name string, input any) error {
 
 // Run runs a started workflow to the end. Steps that finished in an earlier run are
 // not repeated. It returns an error wrapping ErrFailed if the workflow failed.
+//
+// Run does not return while the workflow is in a Sleep. Different workflows may be
+// run from different goroutines at the same time; one workflow may not.
 func (e *Engine) Run(id string) error {
 	e.mu.Lock()
 	r := e.runs[id]
@@ -359,6 +368,47 @@ func Step[T any](c *Context, name string, fn func() (T, error), options ...StepO
 	return out, nil
 }
 
+// Sleep pauses the workflow for d. The time it ends is saved before the wait begins,
+// so a workflow that is run again after a crash waits only for what is left, and
+// not at all if that time has passed. Like a step, each Sleep needs a name that is
+// unique within its workflow.
+//
+// The wait goes by the wall clock, so it is as accurate as the machine's clock.
+func Sleep(c *Context, name string, d time.Duration) error {
+	if c.used[name] {
+		return fmt.Errorf("secondwind: step %q is used twice in workflow %s", name, c.id)
+	}
+	c.used[name] = true
+
+	e := c.engine
+	e.mu.Lock()
+	wake, ok := e.runs[c.id].timers[name]
+	undoing := e.runs[c.id].undoing
+	e.mu.Unlock()
+
+	if undoing != "" {
+		if !ok {
+			// The workflow already failed and is being undone. Do no new work.
+			return errors.New(undoing)
+		}
+		return nil // it failed after this Sleep, so the wait is over
+	}
+	if !ok {
+		wake = e.now().Add(d).UTC().Round(0)
+		data, err := json.Marshal(wake)
+		if err != nil {
+			return err
+		}
+		if err := e.record(record{Workflow: c.id, Kind: kindTimer, Name: name, Data: data}); err != nil {
+			return err
+		}
+	}
+	for left := wake.Sub(e.now()); left > 0; left = wake.Sub(e.now()) {
+		e.sleep(left)
+	}
+	return nil
+}
+
 func (e *Engine) record(rec record) error {
 	if err := e.journal.append(rec); err != nil {
 		return err
@@ -373,11 +423,16 @@ func (e *Engine) apply(rec record) {
 	r := e.runs[rec.Workflow]
 	switch {
 	case rec.Kind == kindStarted:
-		e.runs[rec.Workflow] = &run{name: rec.Name, input: rec.Data, steps: map[string]json.RawMessage{}, undone: map[string]bool{}}
+		e.runs[rec.Workflow] = &run{name: rec.Name, input: rec.Data, steps: map[string]json.RawMessage{}, timers: map[string]time.Time{}, undone: map[string]bool{}}
 		e.order = append(e.order, rec.Workflow)
 	case r == nil:
 	case rec.Kind == kindStep:
 		r.steps[rec.Name] = rec.Data
+	case rec.Kind == kindTimer:
+		var wake time.Time
+		if json.Unmarshal(rec.Data, &wake) == nil {
+			r.timers[rec.Name] = wake
+		}
 	case rec.Kind == kindDone:
 		r.done, r.result = true, rec.Data
 	case rec.Kind == kindFailed:
